@@ -122,6 +122,43 @@ class ResumeTests(unittest.TestCase):
         submit("T1\n", 1)
         self.assertEqual(marker.read_text(), "")
 
+    def test_batch_timeout_with_progress_lines_or_closed_output(self):
+        # Neither progress lines nor EOF mean the process finished the target.
+        binary = self.root / "cf-af3"
+        binary.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+batch = next((a[8:] for a in sys.argv if a.startswith("--batch=")), None)
+if batch:
+    out = Path(Path(batch).read_text().split()[0])
+    if "--verbose" in sys.argv:
+        for i in range(25):
+            print(i, flush=True)
+            time.sleep(0.1)
+    else:
+        os.close(1)
+        os.close(2)
+        time.sleep(2.5)
+    out.write_text("late")
+else:
+    Path(next(a[6:] for a in sys.argv if a.startswith("--out="))).write_text("retry")
+""")
+        binary.chmod(0o755)
+        (self.root / "manifest.csv").write_text("pdb_id,tokens\nT1,10\n")
+        subset = self.root / "subset.txt"
+        subset.write_text("T1\n")
+        for mode in ("verbose", "closed"):
+            folder = self.root / mode
+            with self.subTest(mode=mode):
+                with mock.patch.object(run, "_sh", return_value=None), \
+                     mock.patch.object(run, "_gpu", return_value=None), mock.patch("sys.stdout", new=io.StringIO()), \
+                     self.assertRaises(SystemExit) as stop:
+                    run.main([f"--data={self.root}", f"--subset={subset}", f"--run={folder}", f"--binary={binary}",
+                              "--model=x", "--timeout=1", "--", f"--{mode}"])
+                self.assertEqual(stop.exception.code, 0)
+                self.assertTrue((folder / "batch.log").exists())
+                self.assertEqual((folder / "pred/T1/T1.cif").read_text(), "retry")
+
     def test_batch_folds_in_one_process_and_retries_the_rest_alone(self):
         # A stand-in cf-af3: in --batch, T2's line fails and, with CRASH set, the process dies at T3.
         binary = self.root / "cf-af3"

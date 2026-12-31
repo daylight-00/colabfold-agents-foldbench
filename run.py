@@ -124,7 +124,7 @@ def fold_batch(args, binary, extra, targets, tokens, folded_ok, record, check_bi
         + extra + [f"--batch={listing}"]
     ending = {f"-> {out}": t for t, (out, _) in paths.items()}
     lines, owner = [], {}            # (every line of the log, and for a target the index of its last line)
-    done, last = [], time.time()
+    done, last = [], time.monotonic()
     start = last
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
@@ -132,19 +132,28 @@ def fold_batch(args, binary, extra, targets, tokens, folded_ok, record, check_bi
         print(f"--batch: could not start {binary} ({exc}); folding one target a process", flush=True)
         return
     q = queue.Queue()
-    threading.Thread(target=lambda: [q.put(x) for x in proc.stdout] + [q.put(None)], daemon=True).start()
+
+    def read_log():
+        with proc.stdout:
+            for line in proc.stdout:
+                q.put(line)
+        q.put(None)
+
+    threading.Thread(target=read_log, daemon=True).start()
     log = open(os.path.join(args.run, "batch.log"), "w", encoding="utf-8")
     log.write(" ".join(cmd) + "\n\n")
     finished = None                  # (a target whose summary line came: its timing line follows)
+    timed_out = False
     try:
         while True:
-            try:
-                line = q.get(timeout=max(1.0, args.timeout - (time.time() - last)))
-            except queue.Empty:
-                print(f"--batch: no target finished in {args.timeout} s; folding the rest one by one", flush=True)
-                proc.kill()
-                break
+            # A busy log can keep the queue nonempty past the target deadline.
+            remaining = args.timeout - (time.monotonic() - last)
+            if remaining <= 0:
+                raise queue.Empty
+            line = q.get(timeout=remaining)
             if line is None:
+                # A process can close its output before it exits.
+                proc.wait(timeout=max(0, args.timeout - (time.monotonic() - last)))
                 break
             log.write(line)
             log.flush()
@@ -154,17 +163,19 @@ def fold_batch(args, binary, extra, targets, tokens, folded_ok, record, check_bi
             if t is not None and t not in owner:
                 finished = t
                 owner[t] = len(lines) - 1
-                now = time.time()
+                now = time.monotonic()
                 check_binary(t)
                 if has_output(paths[t][0]):
                     record(t, 0, f"{now - last:.1f}")
                     done.append(t)
                     print(f"[batch {len(done)}/{len(todo)}] {t} ({tokens[t]} tokens): exit 0 in {now - last:.0f} s", flush=True)
-                last = now
+                    last = now
             elif finished is not None and text.startswith("fold "):
                 owner[finished] = len(lines) - 1
                 finished = None
-        proc.wait()
+    except (queue.Empty, subprocess.TimeoutExpired):
+        timed_out = True
+        print(f"--batch: no target finished in {args.timeout} s; folding the rest one by one", flush=True)
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -172,7 +183,7 @@ def fold_batch(args, binary, extra, targets, tokens, folded_ok, record, check_bi
         log.close()
     # Exit 0 means every line folded (a failed line makes it 1): a target written but whose summary line was not recognised (another
     # build's log) is folded, not folded again. Its outputs were cleared before the batch, so what is there is this batch's.
-    if proc.returncode == 0:
+    if not timed_out and proc.returncode == 0:
         check_binary()
         for t in todo:
             if t not in owner and has_output(paths[t][0]):
@@ -187,7 +198,7 @@ def fold_batch(args, binary, extra, targets, tokens, folded_ok, record, check_bi
         with open(os.path.join(os.path.dirname(paths[t][0]), "fold.log"), "w", encoding="utf-8") as f:
             f.write(" ".join(cmd) + "\n\n" + "".join(lines[prev:owner[t] + 1]))
         prev = owner[t] + 1
-    print(f"--batch: {len(done)} of {len(todo)} targets folded in {time.time() - start:.0f} s (exit {proc.returncode})", flush=True)
+    print(f"--batch: {len(done)} of {len(todo)} targets folded in {time.monotonic() - start:.0f} s (exit {proc.returncode})", flush=True)
 
 
 def main(argv=None):
