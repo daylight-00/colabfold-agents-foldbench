@@ -169,13 +169,17 @@ def fold_batch(args, binary, extra, targets, tokens, folded_ok, record, check_bi
                     record(t, 0, f"{now - last:.1f}")
                     done.append(t)
                     print(f"[batch {len(done)}/{len(todo)}] {t} ({tokens[t]} tokens): exit 0 in {now - last:.0f} s", flush=True)
-                    last = now
+                # A target summary starts the next timeout even if this output needs a retry.
+                last = now
             elif finished is not None and text.startswith("fold "):
                 owner[finished] = len(lines) - 1
                 finished = None
-    except (queue.Empty, subprocess.TimeoutExpired):
+    except queue.Empty:
         timed_out = True
         print(f"--batch: no target finished in {args.timeout} s; folding the rest one by one", flush=True)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        print("--batch: output closed but the process did not exit by the deadline; folding the rest one by one", flush=True)
     finally:
         if proc.poll() is None:
             proc.kill()

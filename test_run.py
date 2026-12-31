@@ -151,12 +151,12 @@ else:
             folder = self.root / mode
             with self.subTest(mode=mode):
                 with mock.patch.object(run, "_sh", return_value=None), \
-                     mock.patch.object(run, "_gpu", return_value=None), mock.patch("sys.stdout", new=io.StringIO()), \
+                     mock.patch.object(run, "_gpu", return_value=None), mock.patch("sys.stdout", new=io.StringIO()) as log, \
                      self.assertRaises(SystemExit) as stop:
                     run.main([f"--data={self.root}", f"--subset={subset}", f"--run={folder}", f"--binary={binary}",
                               "--model=x", "--timeout=1", "--", f"--{mode}"])
                 self.assertEqual(stop.exception.code, 0)
-                self.assertTrue((folder / "batch.log").exists())
+                self.assertIn("no target finished" if mode == "verbose" else "process did not exit", log.getvalue())
                 self.assertEqual((folder / "pred/T1/T1.cif").read_text(), "retry")
 
     def test_batch_folds_in_one_process_and_retries_the_rest_alone(self):
